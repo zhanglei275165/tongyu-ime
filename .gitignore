@@ -1,0 +1,21 @@
+# Build outputs
+build/
+out/
+dist/
+*.obj
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# Auto-generated engine cache (112MB+, generated on first run from yaml)
+pinyin_cache.bin
+
+# Python / editor temp
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+*.user

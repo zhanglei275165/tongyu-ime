@@ -1,0 +1,9 @@
+* text=auto
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.cpp text eol=crlf
+*.h text eol=crlf
+*.def text eol=crlf
+*.yaml text eol=crlf
+*.py text eol=crlf
+*.bin binary

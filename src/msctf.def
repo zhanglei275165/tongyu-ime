@@ -1,0 +1,11 @@
+LIBRARY msctf.dll
+EXPORTS
+    CLSID_TF_CategoryMgr DATA
+    CLSID_TF_InputProcessorProfiles DATA
+    CLSID_TF_ThreadMgr DATA
+    IID_ITfCategoryMgr DATA
+    IID_ITfInputProcessorProfiles DATA
+    IID_ITfTextInputProcessor DATA
+    IID_ITfTextInputProcessorEx DATA
+    IID_ITfThreadMgrEventSink DATA
+    IID_ITfKeyEventSink DATA

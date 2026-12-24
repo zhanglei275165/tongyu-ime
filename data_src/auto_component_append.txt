@@ -1,0 +1,80 @@
+
+// 自动部件组字：不含引号时，自动把 tag 切分为 2~4 段部件拼音，
+// 每段查部件候选，组合后按"排序 key"匹配拆法（顺序容错）。
+// 例：caorili -> [cao|ri|li] 艹日立 -> 排序命中 艹立日 -> 萻
+std::vector<std::wstring> UvMode::GetComponentCandidatesAuto(const std::string& tag) {
+    if (tag.empty()) return {};
+    // 含引号走精确路径
+    if (tag.find('\'') != std::string::npos) return GetComponentCandidates(tag);
+    EnsureComponentIndex();
+    if (_pinyin2parts.empty() || _waySorted.empty()) return {};
+
+    // 1) 切分：所有"每段都是合法部件拼音"的切分方案（段数 2~4，每段长 1~6）
+    struct Plan { std::vector<std::string> segs; size_t combos; };
+    std::vector<Plan> plans;
+    std::vector<std::string> cur;
+    std::function<void(size_t)> split = [&](size_t pos) {
+        if (pos == tag.size()) {
+            if (cur.size() >= 2 && cur.size() <= 4) {
+                size_t combos = 1;
+                for (auto& s : cur) {
+                    combos *= _pinyin2parts[s].size();
+                    if (combos > 60000) break;   // 预算剪枝
+                }
+                plans.push_back({cur, combos});
+            }
+            return;
+        }
+        if (cur.size() >= 4) return;
+        for (size_t len = 1; len <= 6 && pos + len <= tag.size(); ++len) {
+            std::string seg = tag.substr(pos, len);
+            if (_pinyin2parts.find(seg) != _pinyin2parts.end()) {
+                cur.push_back(seg);
+                split(pos + len);
+                cur.pop_back();
+            }
+        }
+    };
+    split(0);
+    if (plans.empty()) return {};
+    // 组合数少的方案优先（cao|ri|li 先于 ca|o|ri|li）
+    std::sort(plans.begin(), plans.end(), [](const Plan& a, const Plan& b) {
+        return a.combos < b.combos;
+    });
+
+    // 2) 枚举组合，拼字符排序后查 _waySorted
+    size_t budget = 40000;
+    std::vector<std::wstring> out;
+    std::set<std::wstring> seen;
+    for (auto& plan : plans) {
+        if (budget == 0 || out.size() >= 60) break;
+        if (plan.combos > budget) continue;     // 太大跳过
+        std::vector<const std::vector<std::wstring>*> choices;
+        for (auto& s : plan.segs) choices.push_back(&_pinyin2parts[s]);
+        std::wstring keyBuf;
+        std::function<void(size_t)> dfs = [&](size_t idx) {
+            if (out.size() >= 60 || budget == 0) return;
+            if (idx == choices.size()) {
+                --budget;
+                std::wstring sk = keyBuf;
+                std::sort(sk.begin(), sk.end());
+                auto it = _waySorted.find(sk);
+                if (it != _waySorted.end()) {
+                    for (auto& ch : it->second) {
+                        if (seen.insert(ch).second) out.push_back(ch);
+                        if (out.size() >= 60) break;
+                    }
+                }
+                return;
+            }
+            for (auto& p : *choices[idx]) {
+                keyBuf += p;
+                dfs(idx + 1);
+                keyBuf.resize(keyBuf.size() - p.size());
+                if (out.size() >= 60 || budget == 0) return;
+            }
+        };
+        dfs(0);
+    }
+    return out;
+}
