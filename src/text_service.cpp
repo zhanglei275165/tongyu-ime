@@ -1,5 +1,5 @@
 // 同宇智能输入法 · 原生 C++ TSF 文本服务 v2
-// v2 新增：拼音引擎 + 组合上屏 + 候选窗（可在桌面与 Chromium 应用中打字）
+// v2 新增：拼音引擎 + 组合上屏 + 候选窗（可在 WorkBuddy/Chromium 中打字）
 #include <windows.h>
 #include <objbase.h>
 #include <msctf.h>
@@ -52,7 +52,7 @@ struct CsLock {
 inline void DllAddRef() { g_dllRef.fetch_add(1); }
 inline void DllRelease() { g_dllRef.fetch_sub(1); }
 
-// 词库目录：优先 DLL 所在目录下的 RimeData；其次环境变量 TONGYU_DATA_DIR；最后默认安装目录
+// v51：词库目录不再硬编码，优先用 DLL 所在目录下的 RimeData，找不到再退回默认安装目录
 static std::wstring GetDataDir() {
     wchar_t mod[MAX_PATH] = {};
     if (g_module && GetModuleFileNameW(g_module, mod, MAX_PATH)) {
@@ -62,11 +62,6 @@ static std::wstring GetDataDir() {
             std::wstring cand = p.substr(0, slash + 1) + L"RimeData";
             if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) return cand;
         }
-    }
-    wchar_t envDir[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"TONGYU_DATA_DIR", envDir, MAX_PATH) > 0 &&
-        GetFileAttributesW(envDir) != INVALID_FILE_ATTRIBUTES) {
-        return envDir;
     }
     return L"C:\\Program Files\\TongyuIME\\RimeData";
 }
@@ -1233,6 +1228,21 @@ private:
         while (p < _pinyin.size() && _pinyin[p] == '\'') ++p;
         return p;
     }
+    // v59：多音节候选的拼音裁切长度。若候选本身是「整串拼音（含末尾声母简拼）」的命中词，
+    // 说明它已经用掉了末尾简拼字母（如 xiaoxues -> 小学生 中的 s 是「生」的声母），
+    // 必须整串裁掉，不能把 s 留在组字区、随后按空格/回车原样吐出。
+    // 单字候选（逐字选词）不走这个扩展，保证长句连续选字照常续拼。
+    size_t CutForCandidate(const std::wstring& word, size_t chars) const {
+        size_t cut = PinyinCutFor(chars);
+        if (word.size() > 1 && cut > 0 && cut < _pinyin.size()) {
+            std::string full = StripSep(_pinyin);
+            auto fullCands = s_engine->GetCandidates(full.c_str(), 60);
+            s_udict.ApplyHabit(full, fullCands, false);
+            if (std::find(fullCands.begin(), fullCands.end(), word) != fullCands.end())
+                cut = _pinyin.size();
+        }
+        return cut;
+    }
 
     // 确保音节切分：以整句首选候选为提示（字数约束 + 逐字校验歧义）
     void EnsureSyllables() {
@@ -1338,7 +1348,7 @@ private:
         if (idx < 0 || idx >= (int)_cands.size()) return;
         std::wstring word = _cands[idx];
         size_t chars = _syls.size() < word.size() ? _syls.size() : word.size();
-        size_t cut = PinyinCutFor(chars);
+        size_t cut = CutForCandidate(word, chars);
         CommitSegmentText(pic, word, cut);
     }
 
@@ -1613,7 +1623,7 @@ private:
             // 裁掉对应拼音，剩余拼音自动继续组字（微软拼音式连续选字）
             EnsureSyllables();
             size_t chars = _syls.size() < word.size() ? _syls.size() : word.size();
-            size_t cut = PinyinCutFor(chars);
+            size_t cut = CutForCandidate(word, chars);
             if (chars == word.size() && cut > 0 && cut < _pinyin.size()) {
                 CommitSegmentText(pic, word, cut);
                 return;
