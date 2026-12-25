@@ -1,4 +1,4 @@
-# TongyuIME installer (run via scripts\install.bat for auto elevation)
+﻿# TongyuIME installer (run via scripts\install.bat for auto elevation)
 param(
     [string]$BuildDir = "",
     [string]$InstallDir = "$env:ProgramFiles\TongyuIME"
@@ -11,18 +11,13 @@ $x64Dll = Join-Path $BuildDir "x64\TongyuIME.dll"
 $x86Dll = Join-Path $BuildDir "x86\TongyuIME.dll"
 if (-not (Test-Path $x64Dll)) {
     Write-Host "[ERROR] 64-bit DLL not found: $x64Dll" -ForegroundColor Red
-    Write-Host "Please run build.bat all (or build.bat x64) first."
+    Write-Host "Please run build.bat all first."
     exit 1
 }
 $hasX86 = Test-Path $x86Dll
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-# Deploy DLLs (distinct filenames per architecture, never overwrite while loaded without checking)
-$destX64 = Join-Path $InstallDir "TongyuIME_x64.dll"
-$destX86 = Join-Path $InstallDir "TongyuIME_x86.dll"
-
-# Choose a non-locked target name if current file is locked by running processes
 function Get-FreeTargetPath([string]$preferred) {
     try {
         if (Test-Path $preferred) {
@@ -41,40 +36,79 @@ function Get-FreeTargetPath([string]$preferred) {
     }
 }
 
-$targetX64 = Get-FreeTargetPath $destX64
-Copy-Item $x64Dll $targetX64 -Force
-Write-Host "Deployed: $targetX64"
+$destX64 = Get-FreeTargetPath (Join-Path $InstallDir "TongyuIME_x64.dll")
+Copy-Item $x64Dll $destX64 -Force
+Write-Host "Deployed: $destX64"
 
-$targetX86 = $null
+$destX86 = $null
 if ($hasX86) {
-    $targetX86 = Get-FreeTargetPath $destX86
-    Copy-Item $x86Dll $targetX86 -Force
-    Write-Host "Deployed: $targetX86"
+    $destX86 = Get-FreeTargetPath (Join-Path $InstallDir "TongyuIME_x86.dll")
+    Copy-Item $x86Dll $destX86 -Force
+    Write-Host "Deployed: $destX86"
 } else {
-    Write-Host "[WARN] x86 DLL not found. 32-bit apps (some Office/WPS builds) will not load TongyuIME." -ForegroundColor Yellow
+    Write-Host "[WARN] x86 DLL not found; 32-bit apps (some Office/WPS builds) cannot load it." -ForegroundColor Yellow
 }
 
-# Deploy RimeData (prefer build output which may already contain generated cache)
 $dataSrc = Join-Path $BuildDir "x64\RimeData"
 if (-not (Test-Path $dataSrc)) { $dataSrc = Join-Path $root "data\RimeData" }
 $dataDst = Join-Path $InstallDir "RimeData"
 New-Item -ItemType Directory -Force -Path $dataDst | Out-Null
 Copy-Item (Join-Path $dataSrc "*") $dataDst -Recurse -Force
-# Include any prebuilt indexes shipped in repo data dir
 Copy-Item (Join-Path $root "data\RimeData\*.bin") $dataDst -Force -ErrorAction SilentlyContinue
 
-# Register via DllRegisterServer in both registry views (64-bit and 32-bit)
-& "$env:windir\System32\regsvr32.exe" /s "$targetX64"
-if ($LASTEXITCODE -ne 0) { throw "64-bit regsvr32 failed with exit code $LASTEXITCODE" }
-if ($targetX86) {
-    & "$env:windir\SysWOW64\regsvr32.exe" /s "$targetX86"
-    if ($LASTEXITCODE -ne 0) { throw "32-bit regsvr32 failed with exit code $LASTEXITCODE" }
+# Note: do NOT trust $LASTEXITCODE with GUI-subsystem regsvr32.exe in Windows PowerShell 5.1.
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+function Invoke-Reg([string]$exe, [string]$dll) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = '/s "' + $dll + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch {}; return -999 }
+    return $p.ExitCode
+}
+$clsid = "{8F3A1C2D-6B4E-4F7A-9C12-3A5B7D9E1F33}"
+function Set-DirectReg([Microsoft.Win32.RegistryView]$view, [string]$dll) {
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::ClassesRoot, $view)
+    try {
+        $k1 = $baseKey.CreateSubKey("CLSID\$clsid"); $k1.SetValue("", "TongyuIME"); $k1.Close()
+        $k2 = $baseKey.CreateSubKey("CLSID\$clsid\InprocServer32"); $k2.SetValue("", $dll); $k2.SetValue("ThreadingModel", "Apartment"); $k2.Close()
+    } finally { $baseKey.Close() }
+}
+function Get-RegPath([Microsoft.Win32.RegistryView]$view) {
+    $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+    try {
+        $k = $baseKey.OpenSubKey("SOFTWARE\Classes\CLSID\$clsid\InprocServer32")
+        if (-not $k) { return $null }
+        $v = $k.GetValue(""); $k.Close(); return $v
+    } finally { $baseKey.Close() }
 }
 
+$c64 = Invoke-Reg "$env:windir\System32\regsvr32.exe" $destX64
+if ((Get-RegPath ([Microsoft.Win32.RegistryView]::Registry64)) -ne $destX64) {
+    Write-Host "[WARN] regsvr32 exit=$c64, applying direct 64-bit registry fallback"
+    Set-DirectReg ([Microsoft.Win32.RegistryView]::Registry64) $destX64
+}
+if ($destX86) {
+    $c86 = Invoke-Reg "$env:windir\SysWOW64\regsvr32.exe" $destX86
+    if ((Get-RegPath ([Microsoft.Win32.RegistryView]::Registry32)) -ne $destX86) {
+        Write-Host "[WARN] regsvr32 exit=$c86, applying direct 32-bit registry fallback"
+        Set-DirectReg ([Microsoft.Win32.RegistryView]::Registry32) $destX86
+    }
+}
+
+$p64 = Get-RegPath ([Microsoft.Win32.RegistryView]::Registry64)
+$p32 = Get-RegPath ([Microsoft.Win32.RegistryView]::Registry32)
+if ($p64 -ne $destX64 -or ($destX86 -and $p32 -ne $destX86)) {
+    throw "Registry verification failed: x64=$p64 x86=$p32"
+}
+
+Stop-Process -Name ctfmon,TextInputHost -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
+Start-Process "$env:windir\System32\ctfmon.exe"
+
 Write-Host ""
-Write-Host "[OK] TongyuIME installed and registered." -ForegroundColor Green
-Write-Host "Next steps:"
-Write-Host "  1. Press Win+Space and select 'TongyuIME' (same as Tongyu Smart Input)."
-Write-Host "  2. If it does not appear in the language list, sign out and sign back in (or restart ctfmon.exe)."
-Write-Host "  3. Already-running apps must be restarted to load the new input method."
-Write-Host "Note: Other applications (WeChat, Word, etc.) were NOT closed by this installer."
+Write-Host "[OK] TongyuIME installed and verified in registry (x64=$p64)." -ForegroundColor Green
+Write-Host "  1. Press Win+Space and select TongyuIME; sign out/in once if not listed yet."
+Write-Host "  2. Restart already-running apps to load it. No user apps were closed by this installer."
