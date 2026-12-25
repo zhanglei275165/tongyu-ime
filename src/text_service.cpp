@@ -199,9 +199,19 @@ public:
     STDMETHODIMP OnPushContext(ITfContext*) override { return S_OK; }
     STDMETHODIMP OnPopContext(ITfContext*) override { return S_OK; }
 
-    STDMETHODIMP OnCompositionTerminated(TfEditCookie, ITfComposition*) override {
-        tyLog("OnCompositionTerminated");
+    STDMETHODIMP OnCompositionTerminated(TfEditCookie, ITfComposition* pComp) override {
+        // v60: segment continuation commits OP_COMMIT (ending old composition) then OP_SET
+        // (starting new composition with remaining pinyin). Some apps deliver the old
+        // composition's termination callback after the new one is created; ignoring it here
+        // preserves the remaining pinyin and candidates (e.g. daxiaoyilv -> 打消 + yilv).
+        ULONGLONG age = _segRefreshTick ? (GetTickCount64() - _segRefreshTick) : 0xFFFFFFFFULL;
+        bool stale = (_segRefreshTick && age < 800) ||
+                     (pComp && _composition && pComp != _composition);
+        tyLog("OnCompositionTerminated comp=%p cur=%p segAge=%llu stale=%d",
+              (void*)pComp, (void*)_composition, (unsigned long long)age, (int)stale);
+        if (stale) return S_OK;
         _composition = nullptr;
+        _segRefreshTick = 0;
         if (!_pinyin.empty()) {
             _pinyin.clear(); _allCands.clear(); _cands.clear();
             _page = 0; _selected = 0; ClearCaretState();
@@ -325,6 +335,7 @@ private:
     std::string _segOrigPy;              // 本轮第一次分段上屏前的完整拼音（已剥 '）
     std::wstring _segText;               // 本轮已分段上屏的文字拼接（简体）
     int _segSteps = 0;                   // 本轮已分段上屏段数
+    ULONGLONG _segRefreshTick = 0;       // v60: 最近一次分段续拼刷新候选的时刻，用于忽略旧组合迟到的终止回调
     void ResetSegHabit() { _segOrigPy.clear(); _segText.clear(); _segSteps = 0; }
     // 整句收尾时把「原始完整拼音 -> 自选完整句」记进习惯库并立即落盘
     void LearnWholeSentence(const std::wstring& lastWord) {
@@ -1341,6 +1352,7 @@ private:
         CommitText(pic, ChineseConvert::ForCommit(word));
         _pinyin.erase(0, cutLen);
         ClearCaretState();
+        _segRefreshTick = GetTickCount64();   // v60：标记进入分段续拼窗口
         RefreshCandidates(pic);   // 剩余拼音自动出候选（如「在干什么呀」）
     }
 
@@ -1641,6 +1653,7 @@ private:
         _cands.clear();
         _page = 0;
         _selected = 0;
+        _segRefreshTick = 0;
         ClearCaretState();
         if (s_candWnd) s_candWnd->Hide();
     }
@@ -1649,6 +1662,7 @@ private:
         if (_composition && pic) {
             RequestEdit(pic, TyEditSession::OP_COMMIT, L"", false);
         }
+        _segRefreshTick = 0;
         ResetSegHabit();   // v57：未完成的组字取消，不记半截整句
         _pinyin.clear();
         _allCands.clear();
